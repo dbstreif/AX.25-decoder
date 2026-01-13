@@ -1,6 +1,10 @@
 use soapysdr::{Device, RxStream};
 use num_complex::Complex32;
 
+/*
+Use only if you want to construct your own streams, otherwise default to rustradio::soapy_sdr
+*/
+
 pub fn init_rx(dev: &mut Device, chs: &[usize], sample_rates: &[f64], frequencies: &[f64], gain: f64) ->
 Result<RxStream<Complex32>, soapysdr::Error> {
     // Configure RX channel on dev
