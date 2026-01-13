@@ -3,8 +3,37 @@ name = "ax-25_decoder"
 version = "0.1.0"
 edition = "2024"
 
+# Use default or change if needed...
+[profile.dev]
+opt-level = 0
+debug = true
+split-debuginfo = '...'  # Platform-specific.
+strip = "none"
+debug-assertions = true
+overflow-checks = true
+lto = false
+panic = 'unwind'
+incremental = true
+codegen-units = 256
+rpath = false
+
+[profile.release]
+opt-level = 3
+debug = false
+split-debuginfo = '...'  # Platform-specific.
+strip = "none"
+debug-assertions = false
+overflow-checks = false
+lto = false
+panic = 'unwind'
+incremental = false
+codegen-units = 16
+rpath = false
+
 [dependencies]
 clap = { version = "4.5.53", features = ["derive"] }
 ctrlc = "3.5.1"
+log = "0.4.29"
 num-complex = "0.4.6"
+rustradio = { version = "0.15.1", features = ["soapysdr"] }
 soapysdr = "0.4.4"
