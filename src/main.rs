@@ -1,78 +1,115 @@
-mod stream_helpers;
-use num_complex::Complex32;
+use std::path::PathBuf;
+use rustradio::Complex;
+use rustradio::blocks::{DebugSink, FileSource, SoapySdrSource};
+use rustradio::graph::{Graph, GraphRunner};
+use rustradio::stream::ReadStream;
 use soapysdr::Device;
-use clap::Parser;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-
-use crate::stream_helpers::{init_rx, read_chunk};
+use clap::{Parser, Subcommand};
+use log::{info, warn, error, debug};
 
 #[derive(Parser)]
 struct Args {
-    // SDR Device to Interface with
-    #[arg(short, long)]
-    device: String,
+    #[command(subcommand)]
+    mode: Mode,
+}
 
-    // defaults to 30.0db
-    #[arg(short, long, default_value_t = 30.0)]
-    gain: f64,
-    
-    // list of center frequencies delim by comma
-    #[arg(long, value_delimiter = ',')]
-    freqs: Vec<f64>,
+#[derive(Subcommand)]
+enum Mode {
+    Device {
+        // SDR Device to Interface with
+        #[arg(short, long, help("SDR Device to Interface with"))]
+        device: String,
 
-    // list of channels delim by comma
-    #[arg(long, value_delimiter = ',')]
-    channels: Vec<usize>,
+        // Antenna gain [default: 30.0db]
+        #[arg(short, long, default_value_t = 30.0, help("Antenna Gain"))]
+        gain: f64,
+        
+        // Target Frequency
+        #[arg(short, long, help("Target Frequency"))]
+        freq: f64,
 
-    // list of sample rates delim by comma
-    #[arg(long, value_delimiter = ',')]
-    srates: Vec<f64>
+        // Channel 
+        #[arg(short, long, help("Target Channel"))]
+        channel: usize,
+
+        // Sample Rate
+        #[arg(short, long, help("Data Sampling Rate"))]
+        srate: f64,
+    },
+
+    File {
+        // Filepath for audio samples instead of live device (Mutually Exclusive with --device)
+        #[arg(long, help("Filepath for audio samples instead of Live Device. If set, all other args will be ignored."))]
+        file: String,
+    }
+}
+
+enum Source {
+    SoapySdrSource(SoapySdrSource),
+    FileSource(FileSource<Complex>),
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Setup Ctrlc handler
-    let running = Arc::new(AtomicBool::new(true));
-    let r = running.clone();
-
-    ctrlc::set_handler(move || {
-        eprint!("Ctrl-C received, stopping capture...");
-        r.store(false, Ordering::SeqCst);
-    })?;
-
-
     // Capture CLI args
     let args = Args::parse();
 
-    // Create new device
-    let mut device: Device = Device::new(args.device.as_str())?;
+    let dev: Device;
+    let (src, prev): (Source, ReadStream<Complex>);
 
-    // Initialize channel buffers
-    let n_channels: usize = args.channels.len();
-    let samples_per_read: usize = 8192;
+    match args.mode {
+        Mode::Device { 
+            device, 
+            gain, 
+            freq, 
+            channel, 
+            srate
+        } => {
+            info!("Running in SDR stream mode, ignoring file parameters");
+            // Create new device
+            dev = Device::new(device.as_str())?;
 
-    // Init stream
-    let mut stream: soapysdr::RxStream<num_complex::Complex<f32>> = init_rx(&mut device, &args.channels, &args.srates, &args.freqs, args.gain)?;
+            // Create and Build SoapySDR Source Block
+            let (a, b) = SoapySdrSource::builder(&dev, freq, srate) 
+                .channel(channel) 
+                .igain(gain) 
+                .build()?;
 
-    // map and collect pipeline
-    let mut bufs: Vec<Vec<Complex32>> =
-        (0..n_channels)
-            .map(|_| vec![Complex32::new(0.0, 0.0); samples_per_read])
-            .collect();
+            src = Source::SoapySdrSource(a);
+            prev = b;
+            debug!("Initialized SoapySdrSource block with device parameters Device: {}, Frequency: {}, Sample Rate: {}, Channel: {}, Gain: {}", device, freq, srate, channel, gain);
+        }
 
-    // Activate stream
-    stream.activate(None)?;
+        Mode::File { file } => {
+            info!("Running in file mode");
+            let (a, b) = FileSource::new(PathBuf::from(&file))?;
 
-    // Main loop, stop on CTRL-C
-    while running.load(Ordering::SeqCst) {
-        let mut slices: Vec<&mut [Complex32]> =
-            bufs.iter_mut().map(|b| b.as_mut_slice()).collect();
-
-        let samples_read: usize = read_chunk(&mut stream, &mut slices)?;
-        println!("Read {samples_read} samples...");
-
-        // TODO: rustradio processing here
+            // Build File Source Block
+            src = Source::FileSource(a);
+            prev = b;
+            debug!("Initialized FileSource block with file parameter: {}", file);
+        }
     }
+
+    // TODO: Create a transform pipeline. Connect blocks using streams.
+    // TODO: Build AX.25 Decoder
+
+    // Create Debug Sink Block (For debugging stream errors)
+    let debug_sink = DebugSink::new(prev);
+
+    // Create Graph
+    let mut graph = Graph::new();
+
+    // Add blocks to graph depending on Source
+    match src {
+        Source::FileSource(s1) => graph.add(Box::new(s1)),
+        Source::SoapySdrSource(s2) => graph.add(Box::new(s2)),
+    }
+
+    graph.add(Box::new(debug_sink));
+
+    // start graph
+    info!("Graph run initiated");
+    graph.run()?;
 
     Ok(())
 }
